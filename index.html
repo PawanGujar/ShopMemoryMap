@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Shop Memory Map — PWA (Browser-only)</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+
+  <!-- localForage -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/localforage/1.10.0/localforage.min.js"></script>
+
+  <!-- manifest -->
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    :root{
+      --bg:#f6f7fb; --card:#ffffff; --text:#111827; --muted:#6b7280; --accent:#2563eb;
+    }
+    .dark{ --bg:#071124; --card:#07182a; --text:#e6eef8; --muted:#93a4be; --accent:#60a5fa; }
+    *{box-sizing:border-box}
+    html,body,#root{height:100%;margin:0;font-family:Inter,system-ui,Arial}
+    body{background:var(--bg);color:var(--text);padding:12px}
+    .app{display:grid;grid-template-columns:420px 1fr;gap:12px;height:calc(100% - 24px)}
+    /* left panel */
+    .panel{background:var(--card);border-radius:12px;padding:12px;box-shadow:0 6px 18px rgba(0,0,0,0.06);overflow:auto}
+    h1{margin:0;font-size:18px}
+    label{font-size:13px;color:var(--muted);display:block;margin:8px 0 4px}
+    input[type=text],textarea,select{width:100%;padding:8px;border-radius:8px;border:1px solid rgba(0,0,0,0.06);background:transparent;color:var(--text)}
+    textarea{min-height:72px}
+    .btn{padding:8px 10px;border-radius:8px;border:none;background:var(--accent);color:white;cursor:pointer}
+    .muted{color:var(--muted);font-size:13px}
+    .small{padding:6px 8px;font-size:13px;border-radius:8px;border:1px solid rgba(0,0,0,0.06);background:transparent;cursor:pointer}
+    .row{display:flex;gap:8px;align-items:center}
+    .list-item{display:flex;gap:8px;align-items:center;padding:8px;border-radius:8px;border:1px solid rgba(0,0,0,0.04);margin-bottom:8px}
+    .thumb{width:64px;height:64px;background:#eee;border-radius:8px;object-fit:cover}
+    .marker-emoji{font-size:20px}
+    /* map */
+    #map{height:calc(100vh - 24px);border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,0.12)}
+    /* responsive */
+    @media (max-width:980px){ .app{grid-template-columns:1fr; } #map{height:360px} .panel{height:auto} }
+  </style>
+</head>
+<body>
+  <div id="root" class="">
+    <div class="app">
+      <!-- left: UI -->
+      <div class="panel" id="leftPanel">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <h1>Shop Memory Map</h1>
+            <div class="muted">Private — saved in your browser (IndexedDB)</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <button id="themeToggle" class="small">Dark</button>
+            <div style="text-align:right" class="muted" title="Run on https or localhost for geolocation & PWA">Local/HTTPS</div>
+          </div>
+        </div>
+
+        <hr style="margin:12px 0"/>
+
+        <label>Search / Ask (press Enter)</label>
+        <input id="searchInput" type="text" placeholder="e.g., nearest bakery  or  where is chargers" />
+        <div style="display:flex;gap:8px;margin-top:8px;margin-bottom:12px">
+          <button id="searchBtn" class="small">Search</button>
+          <button id="nearBtn" class="small">Nearest (uses your location)</button>
+          <button id="exportBtn" class="small">Export</button>
+          <button id="importBtn" class="small">Import</button>
+        </div>
+
+        <hr/>
+
+        <h3 style="margin-top:8px;margin-bottom:6px">Add Shop (photo from storage)</h3>
+        <label>Shop name</label>
+        <input id="shopName" type="text" placeholder="Shop name" />
+        <div style="display:flex;gap:8px">
+          <div style="flex:1">
+            <label>Category</label>
+            <select id="category">
+              <option value="other">Other</option>
+              <option value="bakery">Bakery</option>
+              <option value="electronics">Electronics</option>
+              <option value="grocery">Grocery</option>
+              <option value="clothing">Clothing</option>
+              <option value="cafe">Cafe</option>
+              <option value="hardware">Hardware</option>
+              <option value="pharmacy">Pharmacy</option>
+            </select>
+          </div>
+          <div style="width:120px">
+            <label>Tags (comma)</label>
+            <input id="tags" type="text" placeholder="eg. chargers,phone" />
+          </div>
+        </div>
+
+        <label>Notes / Items</label>
+        <textarea id="desc" placeholder="What does this shop sell?"></textarea>
+
+        <label>Choose photo (storage)</label>
+        <input id="fileInput" type="file" accept="image/*" />
+
+        <div style="display:flex;gap:8px;margin-top:10px;justify-content:space-between">
+          <button id="saveBtn" class="btn">Save shop</button>
+          <div style="display:flex;gap:8px">
+            <button id="listBtn" class="small">List View</button>
+            <button id="clearBtn" class="small">Clear All</button>
+          </div>
+        </div>
+
+        <hr style="margin:12px 0"/>
+
+        <div id="resultArea"></div>
+
+        <hr style="margin:12px 0"/>
+        <div class="muted">Tip: use "nearest <term>" or "where is <item>" in the search box and press Enter.</div>
+      </div>
+
+      <!-- right: Map -->
+      <div id="map"></div>
+    </div>
+  </div>
+
+  <!-- Leaflet JS (loads L) -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <script>
+  // Wrap everything after DOM content loaded
+  document.addEventListener('DOMContentLoaded', async ()=>{
+
+    // ---- Config & storage ----
+    localforage.config({name:'shop-memory-map'});
+    const STORE_KEY = 'shops_v2'; // single array
+    let shops = [];
+
+    // helpers
+    const uid = ()=> Date.now().toString(36) + Math.random().toString(36).slice(2,8);
+    function haversine(lat1,lon1,lat2,lon2){
+      const toRad = v => v * Math.PI/180;
+      const R = 6371;
+      const dLat = toRad(lat2-lat1);
+      const dLon = toRad(lon2-lon1);
+      const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    }
+    function categoryEmoji(cat){
+      const m = { bakery:'🥖', electronics:'🔌', grocery:'🛒', clothing:'👗', cafe:'☕', hardware:'🔧', pharmacy:'💊', other:'📍' };
+      return m[cat] || '📍';
+    }
+    function escapeHtml(s){ if(!s) return ''; return String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+
+    // ---- Map init ----
+    const lightTiles = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+    const darkTiles = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
+    const map = L.map('map', { zoomControl:true }).setView([24.8607,67.0011], 13); // default Karachi
+    let tileLayer = L.tileLayer(lightTiles,{maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
+    const markersLayer = L.layerGroup().addTo(map);
+
+    // try to center on user location (if allowed)
+    if(navigator.geolocation){
+      navigator.geolocation.getCurrentPosition(pos=>{
+        map.setView([pos.coords.latitude,pos.coords.longitude],15);
+      }, ()=>{ /* ignore */ });
+    }
+
+    // ---- UI elements ----
+    const searchInput = document.getElementById('searchInput');
+    const searchBtn = document.getElementById('searchBtn');
+    const nearBtn = document.getElementById('nearBtn');
+    const saveBtn = document.getElementById('saveBtn');
+    const fileInput = document.getElementById('fileInput');
+    const resultArea = document.getElementById('resultArea');
+    const listBtn = document.getElementById('listBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const exportBtn = document.getElementById('exportBtn');
+    const importBtn = document.getElementById('importBtn');
+    const themeToggle = document.getElementById('themeToggle');
+
+    // wire theme toggle
+    if(localStorage.getItem('smm_theme') === 'dark') document.documentElement.classList.add('dark'), tileLayer.setUrl(darkTiles), themeToggle.innerText='Light';
+    themeToggle.addEventListener('click', ()=>{
+      document.documentElement.classList.toggle('dark');
+      const isDark = document.documentElement.classList.contains('dark');
+      tileLayer.setUrl(isDark?darkTiles:lightTiles);
+      themeToggle.innerText = isDark ? 'Light' : 'Dark';
+      localStorage.setItem('smm_theme', isDark ? 'dark' : 'light');
+    });
+
+    // ---- Storage helpers ----
+    async function loadShops(){
+      const data = await localforage.getItem(STORE_KEY);
+      shops = Array.isArray(data) ? data : [];
+      renderAll();
+    }
+    async function saveAll(){
+      await localforage.setItem(STORE_KEY, shops);
+    }
+
+    // ---- Markers & list ----
+    function clearMarkers(){ markersLayer.clearLayers(); }
+    function createMarker(shop){
+      const el = document.createElement('div'); el.className='marker-emoji'; el.innerText = categoryEmoji(shop.category);
+      const icon = L.divIcon({ html: el, className:'', iconSize:[28,28] });
+      const m = L.marker([shop.lat, shop.lon], { icon }).addTo(markersLayer);
+      m.on('click', ()=> showPopup(shop, m));
+      return m;
+    }
+    function showPopup(shop, marker){
+      const html = `
+        <div style="min-width:240px">
+          <div style="display:flex;gap:8px;align-items:center">
+            <img src="${shop.photo||''}" style="width:80px;height:60px;object-fit:cover;border-radius:6px" />
+            <div><strong>${escapeHtml(shop.name)}</strong><div class="muted">${escapeHtml(shop.category)} • ${escapeHtml(shop.tags||'')}</div></div>
+          </div>
+          <div style="margin-top:6px">${escapeHtml(shop.description||'')}</div>
+          <div style="display:flex;gap:6px;margin-top:8px;justify-content:flex-end">
+            <button class="small" onclick="openInGoogle(${shop.lat},${shop.lon})">Navigate</button>
+            <button class="small" onclick="editShop('${shop.id}')">Edit</button>
+            <button class="small" onclick="deleteShop('${shop.id}')">Delete</button>
+          </div>
+        </div>
+      `;
+      marker.bindPopup(html).openPopup();
+    }
+
+    window.openInGoogle = function(lat,lon){ window.open(`https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}`,'_blank'); };
+    window.editShop = function(id){
+      const s = shops.find(x=>x.id===id); if(!s) return alert('Not found');
+      // fill form
+      document.getElementById('shopName').value = s.name;
+      document.getElementById('category').value = s.category;
+      document.getElementById('tags').value = s.tags||'';
+      document.getElementById('desc').value = s.description||'';
+      // preview (simple)
+      resultArea.innerHTML = `<div style="display:flex;gap:8px;align-items:center"><img src="${s.photo||''}" class="thumb"><div><strong>Editing:</strong><br>${escapeHtml(s.name)}</div></div>`;
+      editingId = id;
+      window.scrollTo({top:0,behavior:'smooth'});
+    };
+    window.deleteShop = function(id){
+      if(!confirm('Delete this shop?')) return;
+      shops = shops.filter(s=>s.id!==id);
+      saveAll(); renderAll();
+    };
+
+    // render list in left panel
+    function renderList(arr){
+      const listWrap = document.createElement('div');
+      (arr || shops).forEach(s=>{
+        const row = document.createElement('div'); row.className='list-item';
+        row.innerHTML = `<img src="${s.photo||''}" class="thumb"><div style="flex:1"><strong>${escapeHtml(s.name)}</strong><div class="muted">${escapeHtml(s.category)} • ${escapeHtml(s.tags||'')}</div></div>
+          <div style="display:flex;flex-direction:column;gap:6px"><button class="small" onclick="zoomTo('${s.id}')">Map</button><button class="small" onclick="editShop('${s.id}')">Edit</button></div>`;
+        listWrap.appendChild(row);
+      });
+      // replace resultArea
+      resultArea.innerHTML = '';
+      resultArea.appendChild(listWrap);
+    }
+
+    window.zoomTo = function(id){
+      const s = shops.find(x=>x.id===id); if(!s) return;
+      map.setView([s.lat,s.lon],17);
+    };
+
+    function renderAll(){
+      clearMarkers();
+      shops.forEach(s=>createMarker(s));
+      renderList();
+    }
+
+    // ---- form save ----
+    let editingId = null;
+    let previewData = null;
+    fileInput.addEventListener('change', async (e)=>{
+      const f = e.target.files[0]; if(!f) { previewData = null; return; }
+      previewData = await toBase64(f);
+    });
+
+    async function getCurrentPositionPromise(timeout=6000){
+      return new Promise((res,rej)=>{
+        if(!navigator.geolocation) return rej(new Error('No geolocation'));
+        let called=false;
+        navigator.geolocation.getCurrentPosition(p=>{ if(called) return; called=true; res(p); }, err=>{ if(called) return; called=true; rej(err); }, {enableHighAccuracy:true, timeout});
+        // fallback timeout
+        setTimeout(()=>{ if(!called){ called=true; rej(new Error('timeout')); } }, timeout+200);
+      });
+    }
+
+    document.getElementById('saveBtn').addEventListener('click', async ()=>{
+      const name = document.getElementById('shopName').value.trim();
+      const category = document.getElementById('category').value;
+      const tags = document.getElementById('tags').value.trim();
+      const description = document.getElementById('desc').value.trim();
+      if(!name){ alert('Please provide a shop name'); return; }
+      // get location (try geolocation, else map center)
+      let lat, lon;
+      try{
+        const pos = await getCurrentPositionPromise(7000);
+        lat = pos.coords.latitude; lon = pos.coords.longitude;
+      }catch(err){
+        const c = map.getCenter(); lat = c.lat; lon = c.lng;
+      }
+
+      if(editingId){
+        const s = shops.find(x=>x.id===editingId);
+        if(s){
+          s.name = name; s.category = category; s.tags = tags; s.description = description;
+          if(previewData) s.photo = previewData;
+          s.lat = lat; s.lon = lon;
+        }
+        editingId = null;
+      }else{
+        const newShop = { id: uid(), name, category, tags, description, photo: previewData || '', lat, lon, createdAt:new Date().toISOString() };
+        shops.push(newShop);
+      }
+      // clear inputs
+      document.getElementById('shopName').value=''; document.getElementById('category').value='other'; document.getElementById('tags').value=''; document.getElementById('desc').value=''; fileInput.value=''; previewData=null;
+      await saveAll(); renderAll();
+      alert('Saved');
+    });
+
+    // ---- search / bot ----
+    async function performNearest(term){
+      try{
+        const pos = await getCurrentPositionPromise(7000);
+        const lat = pos.coords.latitude, lon = pos.coords.longitude;
+        const filtered = shops.filter(s=> (s.category+' '+s.tags+' '+s.name+' '+s.description).toLowerCase().includes(term));
+        if(filtered.length===0){ alert('No matching shops'); return; }
+        filtered.forEach(f=> f._dist = haversine(lat,lon,f.lat,f.lon));
+        filtered.sort((a,b)=>a._dist - b._dist);
+        renderList(filtered);
+        clearMarkers(); filtered.forEach(s=>createMarker(s));
+        map.setView([filtered[0].lat,filtered[0].lon],16);
+      }catch(e){ alert('Could not get your location for nearest search'); }
+    }
+
+    function performItemSearch(term){
+      const filtered = shops.filter(s=> (s.tags+' '+s.description+' '+s.name).toLowerCase().includes(term));
+      if(filtered.length===0){ alert('No saved shops matched that item'); return; }
+      renderList(filtered); clearMarkers(); filtered.forEach(s=>createMarker(s)); map.fitBounds(filtered.map(r=>[r.lat,r.lon]));
+    }
+
+    function performGenericSearch(q){
+      const res = shops.filter(s=> (s.name+' '+s.category+' '+s.tags+' '+s.description).toLowerCase().includes(q));
+      if(res.length===0){ alert('No saved shops matched.'); return; }
+      renderList(res); clearMarkers(); res.forEach(s=>createMarker(s)); map.fitBounds(res.map(r=>[r.lat,r.lon]));
+    }
+
+    // search UI wiring
+    searchInput.addEventListener('keydown',(e)=>{ if(e.key==='Enter'){ handleSearch(); } });
+    searchBtn.addEventListener('click', handleSearch);
+    nearBtn.addEventListener('click', async ()=>{ // nearest among all shops
+      try{
+        const pos = await getCurrentPositionPromise(7000); const lat=pos.coords.latitude, lon=pos.coords.longitude;
+        if(shops.length===0) return alert('No shops saved');
+        shops.forEach(s=> s.distance = haversine(lat,lon,s.lat,s.lon));
+        shops.sort((a,b)=>a.distance-b.distance);
+        renderList(shops); clearMarkers(); shops.forEach(s=>createMarker(s)); map.setView([shops[0].lat,shops[0].lon],16);
+      }catch(e){ alert('Cannot access location'); }
+    });
+
+    function handleSearch(){
+      const q = searchInput.value.trim().toLowerCase();
+      if(!q) return;
+      if(q.startsWith('nearest ')){
+        performNearest(q.replace('nearest ','').trim());
+      }else if(q.startsWith('where is ') || q.startsWith("where's ")){
+        const term = q.replace(/^where\s+is\s+/,'').replace(/^where's\s+/,'').trim();
+        performItemSearch(term);
+      }else{
+        performGenericSearch(q);
+      }
+    }
+
+    // ---- import/export/clear ----
+    document.getElementById('exportBtn').addEventListener('click', async ()=>{
+      const data = JSON.stringify(shops, null, 2);
+      const blob = new Blob([data],{type:'application/json'}); const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href=url; a.download='shop-memory-export.json'; a.click(); URL.revokeObjectURL(url);
+    });
+    document.getElementById('importBtn').addEventListener('click', ()=>{
+      const inp = document.createElement('input'); inp.type='file'; inp.accept='application/json';
+      inp.onchange = async (e)=>{
+        const f = e.target.files[0]; if(!f) return;
+        const txt = await f.text();
+        try{
+          const arr = JSON.parse(txt);
+          if(Array.isArray(arr)){
+            shops = shops.concat(arr);
+            await saveAll(); renderAll(); alert('Import complete');
+          }else alert('Invalid file format');
+        }catch(err){ alert('Import failed'); }
+      };
+      inp.click();
+    });
+    clearBtn.addEventListener('click', ()=>{ if(confirm('Delete ALL saved shops from this browser?')){ shops=[]; saveAll(); renderAll(); } });
+
+    // list view
+    listBtn.addEventListener('click', ()=>{ renderList(); map.fitBounds(markersLayer.getBounds() || [[24.86,67.0],[24.86,67.0]]); });
+
+    // ---- util ----
+    function toBase64(file){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); }); }
+
+    // ---- load initial ----
+    await loadShops();
+
+    // ---- register service worker (PWA offline) ----
+    if('serviceWorker' in navigator){
+      navigator.serviceWorker.register('service-worker.js').then(()=>console.log('SW registered')).catch(e=>console.warn('SW failed',e));
+    }
+
+    // Done initialization
+  }); // DOMContentLoaded
+  </script>
+</body>
+</html>
